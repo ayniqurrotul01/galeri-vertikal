@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Galeri Vertikal">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>Galeri Vertikal</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-180.png">
+<style>
+  :root { --bar: 52px; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: #000; color: #fff;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+
+  #bar { position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+    padding: env(safe-area-inset-top) 8px 0 8px; background: #000;
+    border-bottom: 1px solid #333; transition: transform .2s; }
+  #bar.hidden { transform: translateY(-110%); }
+  #barInner { height: var(--bar); display: flex; align-items: center; gap: 6px; overflow-x: auto;
+    scrollbar-width: none; }
+  #barInner::-webkit-scrollbar { display: none; }
+  button, select, label.btn { flex: none; height: 38px; min-width: 38px; padding: 0 12px;
+    background: #000; color: #fff; border: 1.5px solid #fff; border-radius: 8px;
+    font-size: 14px; font-family: inherit; display: inline-flex; align-items: center;
+    justify-content: center; gap: 6px; cursor: pointer; }
+  button:active, label.btn:active { background: #fff; color: #000; }
+  select { appearance: none; -webkit-appearance: none; padding: 0 10px; }
+  #zoomLabel { flex: none; min-width: 48px; text-align: center; font-size: 14px;
+    font-variant-numeric: tabular-nums; }
+  #count { flex: none; font-size: 13px; color: #aaa; padding: 0 4px; }
+  .grow { flex: 1 0 8px; }
+  input[type=file] { display: none; }
+
+  #viewer { position: fixed; inset: 0; overflow: auto; touch-action: pan-x pan-y;
+    -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  #stack { display: flex; flex-direction: column; align-items: flex-start;
+    width: 100%; padding-top: calc(var(--bar) + env(safe-area-inset-top));
+    padding-bottom: env(safe-area-inset-bottom); }
+  #stack img { display: block; max-width: none; height: auto; flex: none; user-select: none;
+    -webkit-user-drag: none; }
+
+  #empty { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
+    justify-content: center; gap: 18px; padding: 24px; text-align: center; }
+  #empty img { width: 112px; height: 112px; border-radius: 24px; }
+  #empty p { margin: 0; color: #bbb; max-width: 320px; line-height: 1.5; font-size: 15px; }
+  #empty .big { height: 48px; font-size: 16px; padding: 0 22px; }
+  #hint { font-size: 13px; color: #777; }
+  #status { position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom));
+    transform: translateX(-50%); background: #fff; color: #000; border-radius: 20px;
+    padding: 8px 16px; font-size: 14px; z-index: 20; display: none; }
+</style>
+</head>
+<body>
+
+<div id="bar">
+  <div id="barInner">
+    <label class="btn" for="picker" title="Pilih gambar">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+      Gambar
+    </label>
+    <button id="zoomOut" aria-label="Perkecil">−</button>
+    <span id="zoomLabel">100%</span>
+    <button id="zoomIn" aria-label="Perbesar">+</button>
+    <button id="zoomReset" aria-label="Pas lebar layar">Pas</button>
+    <select id="gap" aria-label="Jarak antar gambar">
+      <option value="0">Jarak: Rapat</option>
+      <option value="8">Jarak: Tipis</option>
+      <option value="40">Jarak: Lebar</option>
+    </select>
+    <span id="count"></span>
+    <span class="grow"></span>
+    <button id="installBtn" style="display:none">Pasang</button>
+  </div>
+</div>
+
+<input id="picker" type="file" accept="image/*" multiple>
+
+<div id="empty">
+  <img src="icon-192.png" alt="" width="112" height="112">
+  <p>Pilih banyak gambar sekaligus. Semuanya ditampilkan tersusun ke bawah, dalam ukuran asli tanpa kompresi.</p>
+  <label class="btn big" for="picker">Pilih Gambar</label>
+  <div id="hint">Urutan mengikuti nama file (001, 002, …)</div>
+</div>
+
+<div id="viewer" hidden><div id="stack"></div></div>
+<div id="status"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+  var viewer = $('viewer'), stack = $('stack'), bar = $('bar'), emptyEl = $('empty');
+  var picker = $('picker'), gapSel = $('gap'), zoomLabel = $('zoomLabel'), countEl = $('count');
+  var statusEl = $('status');
+
+  var ZMIN = 0.25, ZMAX = 5;
+  var zoom = 1;                 // 1 = pas lebar layar
+  var gap = 0;
+  var items = [];               // {url, w, h, el}
+  var statusTimer;
+
+  /* ---------- simpan pengaturan (aman bila storage ditolak) ---------- */
+  function load(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
+  function save(key, v) { try { localStorage.setItem(key, v); } catch (e) {} }
+
+  var savedGap = load('gv.gap');
+  if (savedGap !== null && /^(0|8|40)$/.test(savedGap)) { gap = +savedGap; gapSel.value = savedGap; }
+
+  function say(msg, ms) {
+    statusEl.textContent = msg; statusEl.style.display = 'block';
+    clearTimeout(statusTimer);
+    if (ms) statusTimer = setTimeout(function () { statusEl.style.display = 'none'; }, ms);
+  }
+
+  /* ---------- baca ukuran gambar dari header file (tanpa mengubah gambar) ---------- */
+  function be16(b, o) { return (b[o] << 8) | b[o + 1]; }
+  function be32(b, o) { return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0; }
+  function le16(b, o) { return b[o] | (b[o + 1] << 8); }
+  function le24(b, o) { return b[o] | (b[o + 1] << 8) | (b[o + 2] << 16); }
+
+  function dimsFromBytes(b) {
+    // PNG
+    if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47 && b.length > 24)
+      return { w: be32(b, 16), h: be32(b, 20) };
+    // GIF
+    if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b.length > 10)
+      return { w: le16(b, 6), h: le16(b, 8) };
+    // JPEG
+    if (b[0] === 0xFF && b[1] === 0xD8) {
+      var o = 2;
+      while (o + 9 < b.length) {
+        if (b[o] !== 0xFF) { o++; continue; }
+        var m = b[o + 1];
+        if (m === 0xFF) { o++; continue; }
+        if (m === 0xD8 || m === 0x01 || (m >= 0xD0 && m <= 0xD7)) { o += 2; continue; }
+        var len = be16(b, o + 2);
+        if ((m >= 0xC0 && m <= 0xCF) && m !== 0xC4 && m !== 0xC8 && m !== 0xCC)
+          return { w: be16(b, o + 7), h: be16(b, o + 5) };
+        o += 2 + len;
+      }
+      return null;
+    }
+    // WebP
+    if (b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b.length > 30) {
+      var t = String.fromCharCode(b[12], b[13], b[14], b[15]);
+      if (t === 'VP8 ') return { w: le16(b, 26) & 0x3FFF, h: le16(b, 28) & 0x3FFF };
+      if (t === 'VP8L') {
+        var bits = b[21] | (b[22] << 8) | (b[23] << 16) | (b[24] << 24);
+        return { w: (bits & 0x3FFF) + 1, h: ((bits >> 14) & 0x3FFF) + 1 };
+      }
+      if (t === 'VP8X') return { w: le24(b, 24) + 1, h: le24(b, 27) + 1 };
+    }
+    return null;
+  }
+
+  function readDims(file) {
+    return file.slice(0, 262144).arrayBuffer().then(function (buf) {
+      var d = dimsFromBytes(new Uint8Array(buf));
+      return d && d.w > 0 && d.h > 0 ? d : null;
+    }).catch(function () { return null; });
+  }
+
+  /* ---------- tata letak ---------- */
+  function stageWidth() { return viewer.clientWidth; }
+
+  function applyLayout() {
+    var W = Math.round(stageWidth() * zoom);
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      it.el.style.width = W + 'px';
+      it.el.style.marginBottom = (i < items.length - 1 ? gap : 0) + 'px';
+    }
+    zoomLabel.textContent = Math.round(zoom * 100) + '%';
+  }
+
+  // ubah zoom dengan menjaga titik (cx, cy) di layar tetap pada isi yang sama
+  function setZoom(z, cx, cy) {
+    z = Math.max(ZMIN, Math.min(ZMAX, z));
+    if (Math.abs(z - zoom) < 0.0001) return;
+    if (cx === undefined) { cx = viewer.clientWidth / 2; cy = viewer.clientHeight / 2; }
+    var ratio = z / zoom;
+    var px = viewer.scrollLeft + cx, py = viewer.scrollTop + cy;
+    var padTop = parseFloat(getComputedStyle(stack).paddingTop) || 0;
+    zoom = z;
+    applyLayout();
+    // bagian isi (di luar padding atas) berskala dengan zoom; jarak antar gambar tetap
+    viewer.scrollLeft = px * ratio - cx;
+    viewer.scrollTop = (py - padTop) * ratio + padTop - cy;
+  }
+
+  /* ---------- muat gambar ---------- */
+  var collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+  function clearAll() {
+    items.forEach(function (it) { URL.revokeObjectURL(it.url); });
+    items = [];
+    stack.textContent = '';
+  }
+
+  function show(files) {
+    files = Array.prototype.filter.call(files, function (f) { return /^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name); });
+    if (!files.length) { say('Tidak ada file gambar yang dipilih', 2500); return; }
+    files.sort(function (a, b) { return collator.compare(a.name, b.name); });
+
+    clearAll();
+    emptyEl.hidden = true; emptyEl.style.display = 'none';
+    viewer.hidden = false;
+    viewer.scrollTop = 0; viewer.scrollLeft = 0;
+    countEl.textContent = files.length + ' gambar';
+    say('Memuat ' + files.length + ' gambar…');
+
+    Promise.all(files.map(function (f) { return readDims(f); })).then(function (dims) {
+      files.forEach(function (f, i) {
+        var url = URL.createObjectURL(f);          // file asli, tidak diubah sama sekali
+        var img = document.createElement('img');
+        img.alt = f.name;
+        img.decoding = 'async';
+        img.draggable = false;
+        if (dims[i]) {
+          img.width = dims[i].w; img.height = dims[i].h;           // untuk rasio
+          img.style.aspectRatio = dims[i].w + ' / ' + dims[i].h;
+          img.loading = 'lazy';
+        }
+        img.src = url;
+        stack.appendChild(img);
+        items.push({ url: url, el: img });
+      });
+      applyLayout();
+      say(files.length + ' gambar dimuat', 1800);
+    });
+  }
+
+  picker.addEventListener('change', function () {
+    if (picker.files && picker.files.length) show(picker.files);
+    picker.value = '';
+  });
+
+  /* ---------- kontrol ---------- */
+  $('zoomIn').addEventListener('click', function () { setZoom(zoom * 1.25); });
+  $('zoomOut').addEventListener('click', function () { setZoom(zoom / 1.25); });
+  $('zoomReset').addEventListener('click', function () { setZoom(1); viewer.scrollLeft = 0; });
+
+  gapSel.addEventListener('change', function () {
+    gap = +gapSel.value; save('gv.gap', gapSel.value); applyLayout();
+  });
+
+  // ketuk layar untuk menyembunyikan / menampilkan bilah atas
+  var barShown = true;
+  viewer.addEventListener('click', function () {
+    barShown = !barShown; bar.classList.toggle('hidden', !barShown);
+  });
+
+  /* ---------- cubit dua jari untuk zoom ---------- */
+  var pinch = null;
+  function dist(t) { var dx = t[0].clientX - t[1].clientX, dy = t[0].clientY - t[1].clientY; return Math.hypot(dx, dy); }
+  viewer.addEventListener('touchstart', function (e) {
+    if (e.touches.length === 2) pinch = { d: dist(e.touches), z: zoom };
+  }, { passive: true });
+  viewer.addEventListener('touchmove', function (e) {
+    if (pinch && e.touches.length === 2) {
+      e.preventDefault();
+      var cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      var cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      setZoom(pinch.z * dist(e.touches) / pinch.d, cx, cy);
+    }
+  }, { passive: false });
+  viewer.addEventListener('touchend', function (e) { if (e.touches.length < 2) pinch = null; }, { passive: true });
+
+  // ctrl + roda mouse / cubit di laptop
+  viewer.addEventListener('wheel', function (e) {
+    if (e.ctrlKey) { e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1), e.clientX, e.clientY); }
+  }, { passive: false });
+
+  window.addEventListener('resize', applyLayout);
+
+  /* ---------- pasang sebagai aplikasi ---------- */
+  var deferred = null, installBtn = $('installBtn');
+  window.addEventListener('beforeinstallprompt', function (e) {
+    e.preventDefault(); deferred = e; installBtn.style.display = '';
+  });
+  installBtn.addEventListener('click', function () {
+    if (!deferred) return;
+    deferred.prompt();
+    deferred.userChoice.then(function () { deferred = null; installBtn.style.display = 'none'; });
+  });
+  window.addEventListener('appinstalled', function () { installBtn.style.display = 'none'; });
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', function () {
+      navigator.serviceWorker.register('sw.js').catch(function () {});
+    });
+  }
+})();
+</script>
+</body>
+</html>
