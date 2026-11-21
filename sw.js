@@ -1,5 +1,5 @@
 // Menyimpan berkas aplikasi agar bisa dibuka tanpa internet.
-var CACHE = 'galeri-vertikal-v3';
+var CACHE = 'galeri-vertikal-v5';
 var FILES = [
   './', './index.html', './manifest.webmanifest',
   './icon-180.png', './icon-192.png',
@@ -24,6 +24,13 @@ self.addEventListener('fetch', function (e) {
       var copy = res.clone();
       caches.open(CACHE).then(function (c) { c.put(e.request, copy); });
       return res;
-    }).catch(function () { return caches.match(e.request).then(function (r) { return r || caches.match('./index.html'); }); })
+    }).catch(function () {
+      return caches.match(e.request).then(function (r) {
+        if (r) return r;
+        // halaman utama saja yang boleh dialihkan ke index.html; skrip/gambar yang gagal dibiarkan gagal
+        if (e.request.mode === 'navigate') return caches.match('./index.html');
+        return Response.error();
+      });
+    })
   );
 });

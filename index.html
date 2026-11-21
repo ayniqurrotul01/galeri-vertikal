@@ -79,7 +79,7 @@
   </div>
 </div>
 
-<input id="picker" type="file" accept="image/*" multiple>
+<input id="picker" type="file" accept="image/*,.heic,.heif" multiple>
 
 <div id="empty">
   <img src="icon-192.png" alt="" width="112" height="112">
@@ -125,6 +125,25 @@
   function le16(b, o) { return b[o] | (b[o + 1] << 8); }
   function le24(b, o) { return b[o] | (b[o + 1] << 8) | (b[o + 2] << 16); }
 
+  // orientasi EXIF (1-8). 5-8 berarti foto tersimpan miring dan tampil terputar 90 derajat
+  function exifOrientation(b, o) {
+    var s = o + 4;
+    if (!(b[s] === 0x45 && b[s + 1] === 0x78 && b[s + 2] === 0x69 && b[s + 3] === 0x66)) return 1;
+    var t = s + 6, le = b[t] === 0x49;
+    function r16(p) { return le ? (b[p] | (b[p + 1] << 8)) : ((b[p] << 8) | b[p + 1]); }
+    function r32(p) { return le ? ((b[p] | (b[p + 1] << 8) | (b[p + 2] << 16) | (b[p + 3] << 24)) >>> 0)
+                               : (((b[p] << 24) | (b[p + 1] << 16) | (b[p + 2] << 8) | b[p + 3]) >>> 0); }
+    var ifd = t + r32(t + 4);
+    if (ifd + 2 > b.length) return 1;
+    var n = r16(ifd);
+    for (var k = 0; k < n; k++) {
+      var e = ifd + 2 + k * 12;
+      if (e + 12 > b.length) break;
+      if (r16(e) === 0x0112) return r16(e + 8);
+    }
+    return 1;
+  }
+
   function dimsFromBytes(b) {
     // PNG
     if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4E && b[3] === 0x47 && b.length > 24)
@@ -134,15 +153,18 @@
       return { w: le16(b, 6), h: le16(b, 8) };
     // JPEG
     if (b[0] === 0xFF && b[1] === 0xD8) {
-      var o = 2;
+      var o = 2, orient = 1;
       while (o + 9 < b.length) {
         if (b[o] !== 0xFF) { o++; continue; }
         var m = b[o + 1];
         if (m === 0xFF) { o++; continue; }
         if (m === 0xD8 || m === 0x01 || (m >= 0xD0 && m <= 0xD7)) { o += 2; continue; }
         var len = be16(b, o + 2);
-        if ((m >= 0xC0 && m <= 0xCF) && m !== 0xC4 && m !== 0xC8 && m !== 0xCC)
-          return { w: be16(b, o + 7), h: be16(b, o + 5) };
+        if (m === 0xE1 && orient === 1) orient = exifOrientation(b, o);
+        if ((m >= 0xC0 && m <= 0xCF) && m !== 0xC4 && m !== 0xC8 && m !== 0xCC) {
+          var jw = be16(b, o + 7), jh = be16(b, o + 5);
+          return orient >= 5 && orient <= 8 ? { w: jh, h: jw } : { w: jw, h: jh };
+        }
         o += 2 + len;
       }
       return null;
@@ -199,41 +221,132 @@
   var collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
   function clearAll() {
-    items.forEach(function (it) { URL.revokeObjectURL(it.url); });
+    items.forEach(function (it) { if (it.url) URL.revokeObjectURL(it.url); });
     items = [];
     stack.textContent = '';
   }
 
+  /* ---------- HEIC / HEIF ---------- */
+  function isHeicFile(f) { return /\.(heic|heif)$/i.test(f.name) || /^image\/hei[cf]/i.test(f.type); }
+
+  // iPhone/Safari bisa membuka HEIC sendiri; Chrome Android tidak
+  function nativeOk(file) {
+    if (!window.createImageBitmap) return Promise.resolve(false);
+    return createImageBitmap(file).then(function (bm) { if (bm.close) bm.close(); return true; },
+                                        function () { return false; });
+  }
+
+  var heicLib = null;
+  function getHeic() {
+    if (heicLib) return heicLib;
+    var urls = ['https://cdn.jsdelivr.net/npm/heic-to@1.5.2/dist/iife/heic-to.js',
+                'https://unpkg.com/heic-to@1.5.2/dist/iife/heic-to.js'];
+    heicLib = new Promise(function (resolve, reject) {
+      (function next(i) {
+        if (window.HeicTo) return resolve(window.HeicTo);
+        if (i >= urls.length) return reject(new Error('lib'));
+        var sc = document.createElement('script');
+        sc.src = urls[i];
+        sc.onload = function () { window.HeicTo ? resolve(window.HeicTo) : next(i + 1); };
+        sc.onerror = function () { sc.remove(); next(i + 1); };
+        document.head.appendChild(sc);
+      })(0);
+    });
+    heicLib.catch(function () { heicLib = null; });
+    return heicLib;
+  }
+
+  function convertHeic(file) {
+    return getHeic().then(function (lib) {
+      var fn = typeof lib === 'function' ? lib : lib.heicTo;
+      return fn({ blob: file, type: 'image/png', quality: 1 });   // PNG = tanpa kompresi lossy
+    }).then(function (out) { return Array.isArray(out) ? out[0] : out; });
+  }
+
+  /* ---------- tampilkan ---------- */
+  var token = 0;
+
+  function addImage(blob, name, dims) {
+    var url = URL.createObjectURL(blob);          // isi file asli, tidak diubah
+    var img = document.createElement('img');
+    img.alt = name;
+    img.decoding = 'async';
+    img.draggable = false;
+    if (dims) {
+      img.width = dims.w; img.height = dims.h;
+      img.style.aspectRatio = dims.w + ' / ' + dims.h;
+      img.loading = 'lazy';
+    }
+    // setelah dimuat, rasio dikoreksi mengikuti ukuran sebenarnya yang tampil (mis. foto terputar)
+    img.addEventListener('load', function () {
+      if (img.naturalWidth && img.naturalHeight) {
+        img.removeAttribute('width'); img.removeAttribute('height');
+        img.style.aspectRatio = img.naturalWidth + ' / ' + img.naturalHeight;
+      }
+    });
+    stack.appendChild(img);
+    img.src = url;
+    items.push({ url: url, el: img });
+  }
+
+  function addError(name, why) {
+    var box = document.createElement('div');
+    box.style.cssText = 'padding:28px 16px;text-align:center;color:#fff;border:1.5px dashed #fff;font-size:14px;line-height:1.5;flex:none;';
+    box.textContent = 'Gagal membuka: ' + name + ' — ' + why;
+    stack.appendChild(box);
+    items.push({ url: null, el: box });
+  }
+
   function show(files) {
-    files = Array.prototype.filter.call(files, function (f) { return /^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name); });
+    files = Array.prototype.filter.call(files, function (f) {
+      return /^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i.test(f.name);
+    });
     if (!files.length) { say('Tidak ada file gambar yang dipilih', 2500); return; }
     files.sort(function (a, b) { return collator.compare(a.name, b.name); });
 
     clearAll();
+    var my = ++token, total = files.length, done = 0, failed = 0, heicSeen = 0;
     emptyEl.hidden = true; emptyEl.style.display = 'none';
     viewer.hidden = false;
     viewer.scrollTop = 0; viewer.scrollLeft = 0;
-    countEl.textContent = files.length + ' gambar';
-    say('Memuat ' + files.length + ' gambar…');
+    countEl.textContent = total + ' gambar';
+    say('Memuat ' + total + ' gambar…');
 
-    Promise.all(files.map(function (f) { return readDims(f); })).then(function (dims) {
-      files.forEach(function (f, i) {
-        var url = URL.createObjectURL(f);          // file asli, tidak diubah sama sekali
-        var img = document.createElement('img');
-        img.alt = f.name;
-        img.decoding = 'async';
-        img.draggable = false;
-        if (dims[i]) {
-          img.width = dims[i].w; img.height = dims[i].h;           // untuk rasio
-          img.style.aspectRatio = dims[i].w + ' / ' + dims[i].h;
-          img.loading = 'lazy';
+    var chain = Promise.resolve();
+    files.forEach(function (f) {
+      chain = chain.then(function () {
+        if (my !== token) return;
+        var step = Promise.resolve(f);
+        if (isHeicFile(f)) {
+          step = nativeOk(f).then(function (ok) {
+            if (ok) return f;
+            heicSeen++;
+            say('Mengubah HEIC ke PNG (' + (done + 1) + '/' + total + ')…' + (heicSeen === 1 ? ' butuh internet saat pertama kali' : ''));
+            return convertHeic(f);
+          });
         }
-        img.src = url;
-        stack.appendChild(img);
-        items.push({ url: url, el: img });
+        return step.then(function (blob) {
+          return readDims(blob).then(function (d) {
+            if (my !== token) return;
+            addImage(blob, f.name, d);
+          });
+        }).catch(function (err) {
+          if (my !== token) return;
+          failed++;
+          addError(f.name, isHeicFile(f)
+            ? 'HEIC tidak bisa diubah (periksa internet, atau ubah dulu ke JPG/PNG)'
+            : 'file ini tidak bisa dibaca');
+        }).then(function () {
+          if (my !== token) return;
+          done++;
+          applyLayout();
+        });
       });
+    });
+    chain.then(function () {
+      if (my !== token) return;
       applyLayout();
-      say(files.length + ' gambar dimuat', 1800);
+      say(failed ? (total - failed) + ' dimuat, ' + failed + ' gagal' : total + ' gambar dimuat', failed ? 4000 : 1800);
     });
   }
 
