@@ -1,5 +1,5 @@
 // Menyimpan berkas aplikasi agar bisa dibuka tanpa internet.
-var CACHE = 'galeri-vertikal-v2';
+var CACHE = 'galeri-vertikal-v3';
 var FILES = [
   './', './index.html', './manifest.webmanifest',
   './icon-180.png', './icon-192.png',

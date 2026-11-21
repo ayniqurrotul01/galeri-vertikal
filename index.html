@@ -13,18 +13,16 @@
 <link rel="icon" type="image/png" href="icon-192.png">
 <link rel="apple-touch-icon" href="icon-180.png">
 <style>
-  :root { --bar: 52px; }
+  :root { --bar: 96px; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { margin: 0; height: 100%; background: #000; color: #fff;
     font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
 
   #bar { position: fixed; top: 0; left: 0; right: 0; z-index: 10;
-    padding: env(safe-area-inset-top) 8px 0 8px; background: #000;
+    padding: env(safe-area-inset-top) calc(8px + env(safe-area-inset-right)) 0 calc(8px + env(safe-area-inset-left)); background: #000;
     border-bottom: 1px solid #333; transition: transform .2s; }
   #bar.hidden { transform: translateY(-110%); }
-  #barInner { height: var(--bar); display: flex; align-items: center; gap: 6px; overflow-x: auto;
-    scrollbar-width: none; }
-  #barInner::-webkit-scrollbar { display: none; }
+  #barInner { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 0; }
   button, select, label.btn { flex: none; height: 38px; min-width: 38px; padding: 0 12px;
     background: #000; color: #fff; border: 1.5px solid #fff; border-radius: 8px;
     font-size: 14px; font-family: inherit; display: inline-flex; align-items: center;
@@ -34,13 +32,13 @@
   #zoomLabel { flex: none; min-width: 48px; text-align: center; font-size: 14px;
     font-variant-numeric: tabular-nums; }
   #count { flex: none; font-size: 13px; color: #aaa; padding: 0 4px; }
-  .grow { flex: 1 0 8px; }
+  #installBtn { margin-left: auto; }
   input[type=file] { display: none; }
 
   #viewer { position: fixed; inset: 0; overflow: auto; touch-action: pan-x pan-y;
     -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
   #stack { display: flex; flex-direction: column; align-items: flex-start;
-    width: 100%; padding-top: calc(var(--bar) + env(safe-area-inset-top));
+    width: 100%; padding-top: var(--bar);
     padding-bottom: env(safe-area-inset-bottom); }
   #stack img { display: block; max-width: none; height: auto; flex: none; user-select: none;
     -webkit-user-drag: none; }
@@ -68,13 +66,15 @@
     <span id="zoomLabel">100%</span>
     <button id="zoomIn" aria-label="Perbesar">+</button>
     <button id="zoomReset" aria-label="Pas lebar layar">Pas</button>
+    <button id="fsBtn" aria-label="Layar penuh" title="Layar penuh" style="display:none">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+    </button>
     <select id="gap" aria-label="Jarak antar gambar">
       <option value="0">Jarak: Rapat</option>
       <option value="8">Jarak: Tipis</option>
       <option value="40">Jarak: Lebar</option>
     </select>
     <span id="count"></span>
-    <span class="grow"></span>
     <button id="installBtn" style="display:none">Pasang</button>
   </div>
 </div>
@@ -279,6 +279,36 @@
   }, { passive: false });
 
   window.addEventListener('resize', applyLayout);
+
+  // tinggi bilah atas diukur supaya gambar pertama tidak tertutup
+  function measureBar() {
+    document.documentElement.style.setProperty('--bar', bar.offsetHeight + 'px');
+  }
+  measureBar();
+  if (window.ResizeObserver) new ResizeObserver(measureBar).observe(bar);
+  window.addEventListener('resize', measureBar);
+
+  /* ---------- layar penuh ---------- */
+  var fsBtn = $('fsBtn'), root = document.documentElement;
+  var reqFs = root.requestFullscreen || root.webkitRequestFullscreen;
+  var exitFs = document.exitFullscreen || document.webkitExitFullscreen;
+  function isFs() { return !!(document.fullscreenElement || document.webkitFullscreenElement); }
+  if (reqFs && exitFs) {
+    fsBtn.style.display = '';
+    fsBtn.addEventListener('click', function (e) {
+      e.stopPropagation();
+      try {
+        if (isFs()) exitFs.call(document);
+        else {
+          var r = reqFs.call(root, { navigationUI: 'hide' });
+          if (r && r.catch) r.catch(function () { say('Layar penuh ditolak oleh browser', 2500); });
+        }
+      } catch (err) { say('Layar penuh tidak tersedia', 2500); }
+    });
+    var onFs = function () { fsBtn.style.background = isFs() ? '#fff' : ''; fsBtn.style.color = isFs() ? '#000' : ''; applyLayout(); };
+    document.addEventListener('fullscreenchange', onFs);
+    document.addEventListener('webkitfullscreenchange', onFs);
+  }
 
   /* ---------- pasang sebagai aplikasi ---------- */
   var deferred = null, installBtn = $('installBtn');
