@@ -45,7 +45,10 @@
   #pos { position: fixed; right: calc(10px + env(safe-area-inset-right));
     bottom: calc(14px + env(safe-area-inset-bottom)); z-index: 15; height: 34px; min-width: 0;
     padding: 0 12px; border-radius: 17px; background: rgba(0,0,0,.8); font-size: 14px;
-    font-variant-numeric: tabular-nums; display: none; }
+    font-variant-numeric: tabular-nums; display: none; max-width: calc(100vw - 20px); gap: 8px; }
+  #posName { color: #bbb; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    max-width: 52vw; }
+  #posName:empty { display: none; }
 
   #empty { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
     justify-content: center; gap: 18px; padding: 24px; text-align: center; }
@@ -73,12 +76,12 @@
     <button id="fsBtn" aria-label="Layar penuh" title="Layar penuh" style="display:none">
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
     </button>
-    <select id="gap" aria-label="Jarak antar gambar">
+    <select id="gap" autocomplete="off" aria-label="Jarak antar gambar">
       <option value="0">Jarak: Rapat</option>
       <option value="8">Jarak: Tipis</option>
       <option value="40">Jarak: Lebar</option>
     </select>
-    <select id="sortSel" aria-label="Urutan gambar">
+    <select id="sortSel" autocomplete="off" aria-label="Urutan gambar">
       <option value="nama">Urut: Nama</option>
       <option value="tanggal">Urut: Tanggal</option>
       <option value="pilih">Urut: Dipilih</option>
@@ -98,7 +101,7 @@
 
 <div id="viewer" hidden><div id="stack"></div></div>
 <div id="status"></div>
-<button id="pos" aria-label="Posisi gambar, ketuk untuk lompat"></button>
+<button id="pos" aria-label="Posisi gambar, ketuk untuk lompat"><span id="posNum"></span><span id="posName"></span></button>
 
 <script>
 (function () {
@@ -106,7 +109,7 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var viewer = $('viewer'), stack = $('stack'), bar = $('bar'), emptyEl = $('empty');
-  var picker = $('picker'), gapSel = $('gap'), zoomLabel = $('zoomLabel'), sortSel = $('sortSel'), posBtn = $('pos');
+  var picker = $('picker'), gapSel = $('gap'), zoomLabel = $('zoomLabel'), sortSel = $('sortSel'), posBtn = $('pos'), posNum = $('posNum'), posName = $('posName');
   var statusEl = $('status');
 
   var ZMIN = 0.25, ZMAX = 5;
@@ -328,7 +331,7 @@
     });
     stack.appendChild(img);
     img.src = url;
-    items.push({ url: url, el: img });
+    items.push({ url: url, el: img, name: name });
   }
 
   function addError(name, why) {
@@ -336,7 +339,7 @@
     box.style.cssText = 'padding:28px 16px;text-align:center;color:#fff;border:1.5px dashed #fff;font-size:14px;line-height:1.5;flex:none;';
     box.textContent = 'Gagal membuka: ' + name + ' — ' + why;
     stack.appendChild(box);
-    items.push({ url: null, el: box });
+    items.push({ url: null, el: box, name: name });
   }
 
   var picked = [];              // {f: File, idx: urutan saat dipilih}
@@ -364,6 +367,7 @@
   }
 
   function render() {
+    sortMode = sortSel.value; gap = +gapSel.value;      // selalu ikut pilihan yang terlihat
     var recs = picked.slice().sort(cmpRec);
 
     clearAll();
@@ -513,7 +517,8 @@
     if (viewer.scrollTop + viewer.clientHeight >= viewer.scrollHeight - 2) lo = n - 1;   // sudah di dasar
     currentIdx = lo;
     posBtn.style.display = 'inline-flex';
-    posBtn.textContent = (lo + 1) + ' / ' + Math.max(totalPlanned, n);
+    posNum.textContent = (lo + 1) + ' / ' + Math.max(totalPlanned, n);
+    posName.textContent = items[lo].name || '';
   }
   viewer.addEventListener('scroll', function () { if (!posRaf) posRaf = requestAnimationFrame(updatePos); }, { passive: true });
 
