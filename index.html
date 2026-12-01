@@ -90,13 +90,13 @@
   </div>
 </div>
 
-<input id="picker" type="file" accept="image/*,.heic,.heif" multiple>
+<input id="picker" type="file" multiple>
 
 <div id="empty">
   <img src="icon-192.png" alt="" width="112" height="112">
   <p>Pilih banyak gambar sekaligus. Semuanya ditampilkan tersusun ke bawah, dalam ukuran asli tanpa kompresi.</p>
   <label class="btn big" for="picker">Pilih Gambar</label>
-  <div id="hint">Urutan bisa diatur: nama file, tanggal file, atau sesuai urutan pilih</div>
+  <div id="hint">Pilih lewat <b>File Saya</b> / Files agar nama file asli terbaca dan urutannya benar</div>
 </div>
 
 <div id="viewer" hidden><div id="stack"></div></div>
@@ -364,6 +364,12 @@
     picked = arr;
     heicCache = new Map();
     render();
+    var numeric = arr.filter(function (r) { return /^\d{8,}\.[a-z0-9]+$/i.test(r.f.name); }).length;
+    if (numeric >= arr.length / 2) {
+      setTimeout(function () {
+        say('Nama file dari Galeri bukan nama asli (angka acak). Pilih lewat File Saya agar urutan sesuai nama asli.', 9000);
+      }, 2200);
+    }
   }
 
   function render() {
