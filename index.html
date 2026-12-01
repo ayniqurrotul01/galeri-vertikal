@@ -31,7 +31,6 @@
   select { appearance: none; -webkit-appearance: none; padding: 0 10px; }
   #zoomLabel { flex: none; min-width: 48px; text-align: center; font-size: 14px;
     font-variant-numeric: tabular-nums; }
-  #count { flex: none; font-size: 13px; color: #aaa; padding: 0 4px; }
   #installBtn { margin-left: auto; }
   input[type=file] { display: none; }
 
@@ -41,7 +40,12 @@
     width: 100%; padding-top: var(--bar);
     padding-bottom: env(safe-area-inset-bottom); }
   #stack img { display: block; max-width: none; height: auto; flex: none; user-select: none;
-    -webkit-user-drag: none; }
+    -webkit-user-drag: none; margin-left: auto; margin-right: auto; }
+  #stack > div { margin-left: auto; margin-right: auto; }
+  #pos { position: fixed; right: calc(10px + env(safe-area-inset-right));
+    bottom: calc(14px + env(safe-area-inset-bottom)); z-index: 15; height: 34px; min-width: 0;
+    padding: 0 12px; border-radius: 17px; background: rgba(0,0,0,.8); font-size: 14px;
+    font-variant-numeric: tabular-nums; display: none; }
 
   #empty { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center;
     justify-content: center; gap: 18px; padding: 24px; text-align: center; }
@@ -74,7 +78,11 @@
       <option value="8">Jarak: Tipis</option>
       <option value="40">Jarak: Lebar</option>
     </select>
-    <span id="count"></span>
+    <select id="sortSel" aria-label="Urutan gambar">
+      <option value="nama">Urut: Nama</option>
+      <option value="tanggal">Urut: Tanggal</option>
+      <option value="pilih">Urut: Dipilih</option>
+    </select>
     <button id="installBtn" style="display:none">Pasang</button>
   </div>
 </div>
@@ -85,11 +93,12 @@
   <img src="icon-192.png" alt="" width="112" height="112">
   <p>Pilih banyak gambar sekaligus. Semuanya ditampilkan tersusun ke bawah, dalam ukuran asli tanpa kompresi.</p>
   <label class="btn big" for="picker">Pilih Gambar</label>
-  <div id="hint">Urutan mengikuti nama file (001, 002, …)</div>
+  <div id="hint">Urutan bisa diatur: nama file, tanggal file, atau sesuai urutan pilih</div>
 </div>
 
 <div id="viewer" hidden><div id="stack"></div></div>
 <div id="status"></div>
+<button id="pos" aria-label="Posisi gambar, ketuk untuk lompat"></button>
 
 <script>
 (function () {
@@ -97,7 +106,7 @@
 
   var $ = function (id) { return document.getElementById(id); };
   var viewer = $('viewer'), stack = $('stack'), bar = $('bar'), emptyEl = $('empty');
-  var picker = $('picker'), gapSel = $('gap'), zoomLabel = $('zoomLabel'), countEl = $('count');
+  var picker = $('picker'), gapSel = $('gap'), zoomLabel = $('zoomLabel'), sortSel = $('sortSel'), posBtn = $('pos');
   var statusEl = $('status');
 
   var ZMIN = 0.25, ZMAX = 5;
@@ -109,6 +118,10 @@
   /* ---------- simpan pengaturan (aman bila storage ditolak) ---------- */
   function load(key) { try { return localStorage.getItem(key); } catch (e) { return null; } }
   function save(key, v) { try { localStorage.setItem(key, v); } catch (e) {} }
+
+  var sortMode = 'nama';
+  var savedSort = load('gv.sort');
+  if (savedSort && /^(nama|tanggal|pilih)$/.test(savedSort)) { sortMode = savedSort; sortSel.value = savedSort; }
 
   var savedGap = load('gv.gap');
   if (savedGap !== null && /^(0|8|40)$/.test(savedGap)) { gap = +savedGap; gapSel.value = savedGap; }
@@ -202,19 +215,48 @@
     zoomLabel.textContent = Math.round(zoom * 100) + '%';
   }
 
+  function clampZ(z) { return Math.max(ZMIN, Math.min(ZMAX, z)); }
+
+  // Titik (px, py) di ruang gulir dicatat sebagai "gambar ke-i, sekian persen tingginya".
+  // Dengan begitu titik itu tetap tepat setelah zoom, walau jarak antar gambar (yang tidak ikut
+  // membesar) membuat posisi biasa melenceng.
+  function anchorAt(px, py) {
+    var first = items.length ? items[0].el : null;
+    var left0 = first ? first.offsetLeft : 0, w0 = first ? first.offsetWidth : viewer.clientWidth * zoom;
+    var a = { fx: (px - left0) / Math.max(1, w0), y: py, idx: -1 };
+    for (var i = 0; i < items.length; i++) {
+      var el = items[i].el, top = el.offsetTop;
+      if (top > py) break;
+      var h = el.offsetHeight;
+      a.idx = i;
+      if (py < top + h) { a.inside = true; a.fy = h ? (py - top) / h : 0; }
+      else { a.inside = false; a.dy = py - (top + h); }
+    }
+    return a;
+  }
+  function resolveAnchor(a) {
+    var first = items.length ? items[0].el : null;
+    var x = (first ? first.offsetLeft : 0) + a.fx * (first ? first.offsetWidth : viewer.clientWidth * zoom);
+    var y = a.y;
+    if (a.idx >= 0) {
+      var el = items[a.idx].el;
+      y = el.offsetTop + (a.inside ? a.fy * el.offsetHeight : el.offsetHeight + a.dy);
+    }
+    return { x: x, y: y };
+  }
+
   // ubah zoom dengan menjaga titik (cx, cy) di layar tetap pada isi yang sama
   function setZoom(z, cx, cy) {
-    z = Math.max(ZMIN, Math.min(ZMAX, z));
+    z = clampZ(z);
     if (Math.abs(z - zoom) < 0.0001) return;
     if (cx === undefined) { cx = viewer.clientWidth / 2; cy = viewer.clientHeight / 2; }
-    var ratio = z / zoom;
-    var px = viewer.scrollLeft + cx, py = viewer.scrollTop + cy;
-    var padTop = parseFloat(getComputedStyle(stack).paddingTop) || 0;
+    var a = anchorAt(viewer.scrollLeft + cx, viewer.scrollTop + cy);
     zoom = z;
     applyLayout();
-    // bagian isi (di luar padding atas) berskala dengan zoom; jarak antar gambar tetap
-    viewer.scrollLeft = px * ratio - cx;
-    viewer.scrollTop = (py - padTop) * ratio + padTop - cy;
+    var r = resolveAnchor(a);
+    viewer.scrollLeft = r.x - cx;
+    viewer.scrollTop = r.y - cy;
+    updatePos();
   }
 
   /* ---------- muat gambar ---------- */
@@ -297,33 +339,57 @@
     items.push({ url: null, el: box });
   }
 
-  function show(files) {
-    files = Array.prototype.filter.call(files, function (f) {
-      return /^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i.test(f.name);
-    });
-    if (!files.length) { say('Tidak ada file gambar yang dipilih', 2500); return; }
-    files.sort(function (a, b) { return collator.compare(a.name, b.name); });
+  var picked = [];              // {f: File, idx: urutan saat dipilih}
+  var heicCache = new Map();    // hasil konversi HEIC, supaya ganti urutan tidak mengulang
+  var totalPlanned = 0, currentIdx = 0;
+
+  function okFile(f) {
+    return /^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp|avif|heic|heif)$/i.test(f.name);
+  }
+  function byName(a, b) { return collator.compare(a.f.name, b.f.name); }
+  function byDate(a, b) { return (a.f.lastModified || 0) - (b.f.lastModified || 0); }
+  function cmpRec(a, b) {
+    var r = 0;
+    if (sortMode === 'tanggal') r = byDate(a, b) || byName(a, b);
+    else if (sortMode === 'nama') r = byName(a, b) || byDate(a, b);
+    return r || (a.idx - b.idx);
+  }
+
+  function show(fileList) {
+    var arr = Array.prototype.filter.call(fileList, okFile).map(function (f, i) { return { f: f, idx: i }; });
+    if (!arr.length) { say('Tidak ada file gambar yang dipilih', 2500); return; }
+    picked = arr;
+    heicCache = new Map();
+    render();
+  }
+
+  function render() {
+    var recs = picked.slice().sort(cmpRec);
 
     clearAll();
-    var my = ++token, total = files.length, done = 0, failed = 0, heicSeen = 0;
+    var my = ++token, total = recs.length, done = 0, failed = 0, heicSeen = 0;
+    totalPlanned = total;
     emptyEl.hidden = true; emptyEl.style.display = 'none';
     viewer.hidden = false;
     viewer.scrollTop = 0; viewer.scrollLeft = 0;
-    countEl.textContent = total + ' gambar';
+    updatePos();
     say('Memuat ' + total + ' gambar…');
 
     var chain = Promise.resolve();
-    files.forEach(function (f) {
+    recs.forEach(function (rec) {
+      var f = rec.f;
       chain = chain.then(function () {
         if (my !== token) return;
-        var step = Promise.resolve(f);
-        if (isHeicFile(f)) {
+        var step;
+        if (!isHeicFile(f)) step = Promise.resolve(f);
+        else if (heicCache.has(f)) step = Promise.resolve(heicCache.get(f));
+        else {
           step = nativeOk(f).then(function (ok) {
             if (ok) return f;
             heicSeen++;
             say('Mengubah HEIC ke PNG (' + (done + 1) + '/' + total + ')…' + (heicSeen === 1 ? ' butuh internet saat pertama kali' : ''));
             return convertHeic(f);
-          });
+          }).then(function (blob) { heicCache.set(f, blob); return blob; });
         }
         return step.then(function (blob) {
           return readDims(blob).then(function (d) {
@@ -340,12 +406,14 @@
           if (my !== token) return;
           done++;
           applyLayout();
+          updatePos();
         });
       });
     });
     chain.then(function () {
       if (my !== token) return;
       applyLayout();
+      updatePos();
       say(failed ? (total - failed) + ' dimuat, ' + failed + ' gagal' : total + ' gambar dimuat', failed ? 4000 : 1800);
     });
   }
@@ -361,7 +429,17 @@
   $('zoomReset').addEventListener('click', function () { setZoom(1); viewer.scrollLeft = 0; });
 
   gapSel.addEventListener('change', function () {
+    // jaga posisi baca: catat gambar di tengah layar lalu kembalikan setelah jarak berubah
+    var cy = viewer.clientHeight / 2;
+    var a = anchorAt(viewer.scrollLeft + viewer.clientWidth / 2, viewer.scrollTop + cy);
     gap = +gapSel.value; save('gv.gap', gapSel.value); applyLayout();
+    viewer.scrollTop = resolveAnchor(a).y - cy;
+    updatePos();
+  });
+
+  sortSel.addEventListener('change', function () {
+    sortMode = sortSel.value; save('gv.sort', sortMode);
+    if (picked.length) render();
   });
 
   // ketuk layar untuk menyembunyikan / menampilkan bilah atas
@@ -370,28 +448,93 @@
     barShown = !barShown; bar.classList.toggle('hidden', !barShown);
   });
 
-  /* ---------- cubit dua jari untuk zoom ---------- */
-  var pinch = null;
+  /* ---------- cubit dua jari untuk zoom ----------
+     Selama jari bergerak, hanya transform (digambar GPU) yang diubah, jadi mulus.
+     Tata letak sebenarnya dihitung sekali saat jari diangkat. */
+  var pinch = null, pinchRaf = 0;
   function dist(t) { var dx = t[0].clientX - t[1].clientX, dy = t[0].clientY - t[1].clientY; return Math.hypot(dx, dy); }
+  function centerOf(t) { return { x: (t[0].clientX + t[1].clientX) / 2, y: (t[0].clientY + t[1].clientY) / 2 }; }
+
+  function paintPinch() {
+    pinchRaf = 0;
+    if (!pinch) return;
+    var k = pinch.s;
+    var tx = pinch.cx + pinch.sx - k * (pinch.sx + pinch.c0x);
+    var ty = pinch.cy + pinch.sy - k * (pinch.sy + pinch.c0y);
+    stack.style.transform = 'translate3d(' + tx + 'px,' + ty + 'px,0) scale(' + k + ')';
+  }
+
+  function endPinch() {
+    if (!pinch) return;
+    var p = pinch; pinch = null;
+    if (pinchRaf) { cancelAnimationFrame(pinchRaf); pinchRaf = 0; }
+    var a = anchorAt(p.sx + p.c0x, p.sy + p.c0y);     // titik isi yang dipegang jari saat mulai
+    stack.style.transform = ''; stack.style.willChange = '';
+    zoom = clampZ(p.z0 * p.s);
+    applyLayout();
+    var r = resolveAnchor(a);
+    viewer.scrollLeft = r.x - p.cx;                   // titik itu tetap di bawah jari
+    viewer.scrollTop = r.y - p.cy;
+    updatePos();
+  }
+
   viewer.addEventListener('touchstart', function (e) {
-    if (e.touches.length === 2) pinch = { d: dist(e.touches), z: zoom };
+    if (e.touches.length === 2 && items.length) {
+      var c = centerOf(e.touches);
+      pinch = { d0: dist(e.touches), z0: zoom, s: 1, c0x: c.x, c0y: c.y, cx: c.x, cy: c.y,
+                sx: viewer.scrollLeft, sy: viewer.scrollTop };
+      stack.style.transformOrigin = '0 0';
+      stack.style.willChange = 'transform';
+    }
   }, { passive: true });
   viewer.addEventListener('touchmove', function (e) {
     if (pinch && e.touches.length === 2) {
       e.preventDefault();
-      var cx = (e.touches[0].clientX + e.touches[1].clientX) / 2;
-      var cy = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-      setZoom(pinch.z * dist(e.touches) / pinch.d, cx, cy);
+      var c = centerOf(e.touches);
+      pinch.s = clampZ(pinch.z0 * dist(e.touches) / pinch.d0) / pinch.z0;
+      pinch.cx = c.x; pinch.cy = c.y;
+      if (!pinchRaf) pinchRaf = requestAnimationFrame(paintPinch);
     }
   }, { passive: false });
-  viewer.addEventListener('touchend', function (e) { if (e.touches.length < 2) pinch = null; }, { passive: true });
+  viewer.addEventListener('touchend', function (e) { if (e.touches.length < 2) endPinch(); }, { passive: true });
+  viewer.addEventListener('touchcancel', endPinch, { passive: true });
+
+  /* ---------- penunjuk "gambar ke-berapa dari total" ---------- */
+  var posRaf = 0;
+  function updatePos() {
+    posRaf = 0;
+    var n = items.length;
+    if (!n) { posBtn.style.display = 'none'; return; }
+    var y = viewer.scrollTop + viewer.clientHeight / 2, lo = 0, hi = n - 1;
+    while (lo < hi) {
+      var mid = (lo + hi + 1) >> 1;
+      if (items[mid].el.offsetTop <= y) lo = mid; else hi = mid - 1;
+    }
+    if (viewer.scrollTop + viewer.clientHeight >= viewer.scrollHeight - 2) lo = n - 1;   // sudah di dasar
+    currentIdx = lo;
+    posBtn.style.display = 'inline-flex';
+    posBtn.textContent = (lo + 1) + ' / ' + Math.max(totalPlanned, n);
+  }
+  viewer.addEventListener('scroll', function () { if (!posRaf) posRaf = requestAnimationFrame(updatePos); }, { passive: true });
+
+  posBtn.addEventListener('click', function (e) {
+    e.stopPropagation();
+    var n = items.length;
+    if (!n) return;
+    var v = window.prompt('Lompat ke gambar nomor (1–' + n + ')', String(currentIdx + 1));
+    if (v === null) return;
+    var k = parseInt(v, 10);
+    if (!(k >= 1 && k <= n)) return;
+    viewer.scrollTop = items[k - 1].el.offsetTop - (barShown ? bar.offsetHeight : 0);
+    updatePos();
+  });
 
   // ctrl + roda mouse / cubit di laptop
   viewer.addEventListener('wheel', function (e) {
     if (e.ctrlKey) { e.preventDefault(); setZoom(zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1), e.clientX, e.clientY); }
   }, { passive: false });
 
-  window.addEventListener('resize', applyLayout);
+  window.addEventListener('resize', function () { applyLayout(); updatePos(); });
 
   // tinggi bilah atas diukur supaya gambar pertama tidak tertutup
   function measureBar() {
